@@ -40,7 +40,7 @@ class WindscribeClient {
 
     fun beginLogin(username: String, password: String): AuthStep {
         val payload = JSONObject().put("username", username).put("password", password)
-        val reply = request("POST", signedPath("AuthToken/login", authenticated = false), payload, singleAttempt = true) as JSONObject
+        val reply = request("POST", { t -> signedPath("AuthToken/login", t, authenticated = false) }, payload) as JSONObject
         val captchaJson = reply.optJSONObject("captcha")
         return AuthStep(
             secureToken = if (reply.isNull("token")) null else reply.opt("token")?.toString(),
@@ -79,12 +79,12 @@ class WindscribeClient {
             )
         }
         if (!twoFactorCode.isNullOrBlank()) payload.put("2fa_code", twoFactorCode)
-        val reply = request("POST", signedPath("Session", authenticated = false), payload, singleAttempt = true) as JSONObject
+        val reply = request("POST", { t -> signedPath("Session", t, authenticated = false) }, payload) as JSONObject
         return parseSession(reply, fallbackHash = "")
     }
 
     fun fetchSession(authHash: String): AccountSession {
-        val reply = request("GET", signedPath("Session", authenticated = true), bearer = authHash) as JSONObject
+        val reply = request("GET", { t -> signedPath("Session", t, authenticated = true) }, bearer = authHash) as JSONObject
         return parseSession(reply, fallbackHash = authHash)
     }
 
@@ -92,7 +92,7 @@ class WindscribeClient {
         runCatching {
             request(
                 "DELETE",
-                signedPath("Session", authenticated = true),
+                { t -> signedPath("Session", t, authenticated = true) },
                 JSONObject().put("session_type_id", SESSION_TYPE),
                 bearer = authHash,
             )
@@ -100,7 +100,7 @@ class WindscribeClient {
     }
 
     fun fetchTunnelCredentials(authHash: String): TunnelCredentials {
-        val reply = request("GET", signedPath("ServerCredentials", authenticated = true), bearer = authHash) as JSONObject
+        val reply = request("GET", { t -> signedPath("ServerCredentials", t, authenticated = true) }, bearer = authHash) as JSONObject
         fun decode(key: String) = String(Base64.getDecoder().decode(reply.getString(key)), Charsets.UTF_8)
         return TunnelCredentials(decode("username"), decode("password"))
     }
@@ -111,7 +111,7 @@ class WindscribeClient {
         if (session.allowedLocations.isNotEmpty()) {
             path += "?alc=" + session.allowedLocations.joinToString(",")
         }
-        val countries = request("GET", path, assetsHost = true) as JSONArray
+        val countries = request("GET", { path }, assetsHost = true) as JSONArray
         val result = mutableListOf<ServerLocation>()
         for (country in countries.objects()) {
             val groups = country.optJSONArray("groups") ?: continue
@@ -147,28 +147,29 @@ class WindscribeClient {
         )
     }
 
-    private fun signedPath(endpoint: String, authenticated: Boolean): String {
-        val nowSeconds = System.currentTimeMillis() / 1000
-        val base = "$endpoint?platform=chrome&time=$nowSeconds"
+    private fun signedPath(endpoint: String, timeSeconds: Long, authenticated: Boolean): String {
+        val base = "$endpoint?platform=chrome&time=$timeSeconds"
         return if (authenticated) base
-        else base + "&client_auth_hash=" + digestHex("MD5", CLIENT_SALT + nowSeconds)
+        else base + "&client_auth_hash=" + digestHex("MD5", CLIENT_SALT + timeSeconds)
     }
 
     private fun request(
         method: String,
-        path: String,
+        pathForTime: (Long) -> String,
         body: JSONObject? = null,
         bearer: String? = null,
         assetsHost: Boolean = false,
-        singleAttempt: Boolean = false,
     ): Any {
-        val candidates = if (singleAttempt) listOf(workingDomain ?: "windscribe.com")
-            else listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
+        // Domain fallback only on network failure; an API error (e.g. 707
+        // rate limit) is thrown at once and never retried, matching the
+        // reference client's behavior. The signed path is rebuilt with a
+        // fresh timestamp for every attempt.
+        val candidates = listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
         var lastFailure: Exception? = null
         for (domain in candidates) {
             val host = (if (assetsHost) "assets." else "api.") + domain
             try {
-                val connection = URL("https://$host/$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+                val connection = URL("https://$host/${pathForTime(System.currentTimeMillis() / 1000)}").openConnection(Proxy.NO_PROXY) as HttpURLConnection
                 connection.requestMethod = method
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 15_000

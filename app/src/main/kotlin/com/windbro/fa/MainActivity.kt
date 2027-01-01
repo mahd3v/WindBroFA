@@ -302,7 +302,7 @@ class MainActivity : Activity() {
         root.addView(loginButton, columnParams(26))
 
         root.addView(
-            textView("نسخه 1.0.1 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
+            textView("نسخه 1.0.2 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
             columnParams(28),
         )
     }
@@ -323,7 +323,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(
-            textView("نسخه 1.0.1", 13f, Palette.textMuted).apply {
+            textView("نسخه 1.0.2", 13f, Palette.textMuted).apply {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             },
         )
