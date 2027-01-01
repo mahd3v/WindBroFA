@@ -174,6 +174,9 @@ class MainActivity : Activity() {
     private var updateStatus: TextView? = null
     private var updateButton: Button? = null
     @Volatile private var updateCancelled = false
+    @Volatile private var connectGeneration = 0
+    @Volatile private var attemptStatus: String? = null
+    @Volatile private var attemptDetail: String? = null
 
     // ---------- small view helpers ----------
 
@@ -411,7 +414,7 @@ class MainActivity : Activity() {
         clearTicketRefs()
         pageContainer.removeAllViews()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.3", showExit = false), columnParams(48))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.4", showExit = false), columnParams(48))
         content.addView(
             textView("با حساب Windscribe وارد شو؛ رمزت ذخیره نمی‌شود.", 15f, Palette.muted),
             columnParams(18),
@@ -533,7 +536,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         clearTicketRefs()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.3", showExit = true))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.4", showExit = true))
 
         val ticket = column().apply {
             background = rounded(Palette.green, 28)
@@ -722,6 +725,7 @@ class MainActivity : Activity() {
 
         val connectionCard = settingsCard("اتصال")
         val protocolDescriptions = mapOf(
+            TunnelProtocol.AUTO to "خودکار بهترین پروتکل و پورت را تست می‌کند",
             TunnelProtocol.HTTPS to "پروکسی امن روی پورت 443 · بدون UDP",
             TunnelProtocol.WIREGUARD to "UDP روی پورت 443 · سریع، UDP دارد",
             TunnelProtocol.OPENVPN_TCP to "TCP روی پورت 443 · پایدارتر در ایران",
@@ -796,7 +800,7 @@ class MainActivity : Activity() {
         body.addView(appCard, columnParams(14))
 
         val updateCard = settingsCard("بروزرسانی")
-        updateStatus = textView("نسخه فعلی: 1.0.3", 13f, Palette.muted)
+        updateStatus = textView("نسخه فعلی: 1.0.4", 13f, Palette.muted)
         updateButton = actionButton("بروزرسانی") { checkForUpdate() }.apply {
             textSize = 15f
             background = rounded(Palette.yellow, 28)
@@ -852,7 +856,7 @@ class MainActivity : Activity() {
 
     private fun fetchUpdateInfo(): UpdateInfo {
         val connection = URL(
-            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.3",
+            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.4",
         ).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
@@ -867,7 +871,7 @@ class MainActivity : Activity() {
                 ?: throw Exception("فایل بروزرسانی پیدا نشد")
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
-                if (asset.optString("name") == "WindBroFA-v1.0.3.apk") {
+                if (asset.optString("name") == "WindBroFA-v1.0.4.apk") {
                     return UpdateInfo(
                         downloadUrl = asset.getString("browser_download_url"),
                         sizeBytes = asset.optLong("size"),
@@ -1058,10 +1062,10 @@ class MainActivity : Activity() {
     private fun renderStatus() {
         val state = WindTunnelService.state
         val server = selected ?: fastestServer() ?: servers.firstOrNull()
-        ticketStatus?.text = when (state) {
-            TunnelState.CONNECTED -> "متصل"
-            TunnelState.CONNECTING -> "در حال اتصال…"
-            TunnelState.FAILED -> "اتصال ناموفق"
+        ticketStatus?.text = attemptStatus ?: when (state) {
+            TunnelState.CONNECTED -> "وصل شد"
+            TunnelState.CONNECTING -> "در حال وصل شدن…"
+            TunnelState.FAILED -> "وصل نشد"
             TunnelState.DISCONNECTED -> "قطع"
         }
         ticketCode?.text = server?.code() ?: "--"
@@ -1078,15 +1082,16 @@ class MainActivity : Activity() {
             ping < 0 -> "پینگ: بدون پاسخ"
             else -> "پینگ: $ping ms"
         }
-        ticketDetail?.text = if (state == TunnelState.CONNECTED || state == TunnelState.CONNECTING) {
+        ticketDetail?.text = attemptDetail ?: if (state == TunnelState.CONNECTED || state == TunnelState.CONNECTING) {
             val host = WindTunnelService.activeHost ?: server?.hostnames?.firstOrNull() ?: ""
             "پروتکل: ${WindTunnelService.activeProtocol}   پورت: ${WindTunnelService.activePort}" +
                 if (host.isNotEmpty()) "   میزبان: $host" else ""
         } else {
             val protocol = selectedProtocol()
-            "پروتکل: ${protocol.label}   پورت: ${protocol.port}"
+            if (protocol == TunnelProtocol.AUTO) "پروتکل: خودکار"
+            else "پروتکل: ${protocol.label}   پورت: ${protocol.port}"
         }
-        val busy = state == TunnelState.CONNECTED || state == TunnelState.CONNECTING
+        val busy = state == TunnelState.CONNECTED || state == TunnelState.CONNECTING || attemptStatus == "در حال وصل شدن…"
         powerButton?.text = if (busy) "قطع اتصال" else "اتصال"
         powerButton?.background = rounded(if (busy) Palette.danger else Palette.yellow, 18)
         powerButton?.setTextColor(if (busy) Palette.white else Palette.ink)
@@ -1158,57 +1163,174 @@ class MainActivity : Activity() {
         if (requestCode == VPN_REQUEST_CODE && resultCode == RESULT_OK) connect()
     }
 
+    private data class Attempt(val protocol: TunnelProtocol, val port: Int)
+
     private fun connect() {
         val server = selected ?: return
         val hash = vault.sessionHash ?: return
-        val protocol = selectedProtocol()
-        runInBackground(
-            {
-                val intent = Intent(this, WindTunnelService::class.java)
-                    .putExtra(WindTunnelService.EXTRA_LABEL, server.title)
-                    .putExtra(WindTunnelService.EXTRA_PROTOCOL, protocol.label)
-                    .putExtra(WindTunnelService.EXTRA_PORT, protocol.port)
-                when (protocol) {
-                    TunnelProtocol.HTTPS -> {
-                        val credentials = client.fetchTunnelCredentials(hash)
-                        intent.putExtra(WindTunnelService.EXTRA_HOSTS, server.hostnames.toTypedArray())
-                            .putExtra(WindTunnelService.EXTRA_USERNAME, credentials.username)
-                            .putExtra(WindTunnelService.EXTRA_PASSWORD, credentials.password)
-                            .putExtra(WindTunnelService.EXTRA_HOST, server.hostnames.firstOrNull())
+        val generation = ++connectGeneration
+        val prefs = getSharedPreferences("windbro", MODE_PRIVATE)
+        val chosen = selectedProtocol()
+        val attempts = if (chosen != TunnelProtocol.AUTO) {
+            listOf(Attempt(chosen, chosen.port))
+        } else {
+            val smart = listOf(
+                Attempt(TunnelProtocol.OPENVPN_TCP, 443),
+                Attempt(TunnelProtocol.HTTPS, 443),
+                Attempt(TunnelProtocol.WIREGUARD, 443),
+                Attempt(TunnelProtocol.OPENVPN_UDP, 443),
+                Attempt(TunnelProtocol.OPENVPN_TCP, 80),
+                Attempt(TunnelProtocol.WIREGUARD, 53),
+                Attempt(TunnelProtocol.OPENVPN_UDP, 53),
+            )
+            val lastKey = prefs.getString("last_protocol", null)
+            val lastPort = prefs.getInt("last_port", 443)
+            val last = smart.firstOrNull { it.protocol.key == lastKey && it.port == lastPort }
+            if (last != null) listOf(last) + smart.filter { it != last } else smart
+        }
+        attemptStatus = "در حال وصل شدن…"
+        renderStatus()
+        ioExecutor.execute {
+            var lastError = "هیچ پروتکلی جواب نداد"
+            // Fetch shared credentials once, lazily per protocol family.
+            var httpsCreds: TunnelCredentials? = null
+            var ovpnCreds: TunnelCredentials? = null
+            var ovpnTemplate: String? = null
+            var wgRegistration: WgRegistration? = null
+            var wgPrivateKey: String? = null
+            for (attempt in attempts) {
+                if (generation != connectGeneration) return@execute
+                attemptStatus = "در حال وصل شدن…"
+                attemptDetail = "در حال تست ${attempt.protocol.label} · پورت ${attempt.port}"
+                runOnUiThread { renderStatus() }
+                try {
+                    val intent = Intent(this, WindTunnelService::class.java)
+                        .putExtra(WindTunnelService.EXTRA_LABEL, server.title)
+                        .putExtra(WindTunnelService.EXTRA_PROTOCOL, attempt.protocol.label)
+                        .putExtra(WindTunnelService.EXTRA_PORT, attempt.port)
+                    when (attempt.protocol) {
+                        TunnelProtocol.HTTPS -> {
+                            val credentials = httpsCreds
+                                ?: client.fetchTunnelCredentials(hash).also { httpsCreds = it }
+                            val config = buildTunnelConfig(server.hostnames, credentials, attempt.port)
+                            intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
+                                .putExtra(WindTunnelService.EXTRA_HOST, server.hostnames.firstOrNull())
+                        }
+                        TunnelProtocol.WIREGUARD -> {
+                            val privateKey = wgPrivateKey ?: (vault.wgPrivateKey
+                                ?: WireGuardKeys.generatePrivateKey().also { vault.wgPrivateKey = it })
+                                .also { wgPrivateKey = it }
+                            val registration = wgRegistration ?: client.registerWireGuardKey(
+                                hash, WireGuardKeys.publicKey(privateKey), vault.deviceId,
+                            ).also { wgRegistration = it }
+                            val config = buildWireGuardConfig(server, privateKey, registration, attempt.port)
+                            intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
+                                .putExtra(WindTunnelService.EXTRA_HOST, server.wgEndpoint)
+                        }
+                        TunnelProtocol.OPENVPN_TCP, TunnelProtocol.OPENVPN_UDP -> {
+                            val credentials = ovpnCreds
+                                ?: client.fetchOpenVpnCredentials(hash).also { ovpnCreds = it }
+                            val template = ovpnTemplate
+                                ?: client.fetchOpenVpnTemplate(hash).also { ovpnTemplate = it }
+                            val config = buildOpenVpnConfig(
+                                server, credentials, template,
+                                udp = attempt.protocol == TunnelProtocol.OPENVPN_UDP,
+                                port = attempt.port,
+                            )
+                            intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
+                                .putExtra(WindTunnelService.EXTRA_HOST, server.ovpnHostname)
+                        }
+                        TunnelProtocol.AUTO -> error("unreachable")
                     }
-                    TunnelProtocol.WIREGUARD -> {
-                        val privateKey = vault.wgPrivateKey
-                            ?: WireGuardKeys.generatePrivateKey().also { vault.wgPrivateKey = it }
-                        val registration = client.registerWireGuardKey(
-                            hash,
-                            WireGuardKeys.publicKey(privateKey),
-                            vault.deviceId,
-                        )
-                        val config = buildWireGuardConfig(server, privateKey, registration)
-                        intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
-                            .putExtra(WindTunnelService.EXTRA_HOST, server.wgEndpoint)
+                    startForegroundService(intent)
+                    // Wait for the engine, then verify real traffic via the
+                    // local SOCKS inbound (which routes through the tunnel).
+                    val deadline = System.currentTimeMillis() + 12_000
+                    while (!WindTunnelService.engineReady &&
+                        WindTunnelService.state != TunnelState.FAILED &&
+                        System.currentTimeMillis() < deadline &&
+                        generation == connectGeneration
+                    ) Thread.sleep(200)
+                    if (generation != connectGeneration) return@execute
+                    if (!WindTunnelService.engineReady) {
+                        lastError = WindTunnelService.failureMessage
+                            ?: "${attempt.protocol.label} شروع نشد"
+                        stopTunnelAndWait()
+                        continue
                     }
-                    TunnelProtocol.OPENVPN_TCP, TunnelProtocol.OPENVPN_UDP -> {
-                        val credentials = client.fetchOpenVpnCredentials(hash)
-                        val template = client.fetchOpenVpnTemplate(hash)
-                        val config = buildOpenVpnConfig(
-                            server,
-                            credentials,
-                            template,
-                            udp = protocol == TunnelProtocol.OPENVPN_UDP,
-                        )
-                        intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
-                            .putExtra(WindTunnelService.EXTRA_HOST, server.ovpnHostname)
+                    if (verifyThroughTunnel()) {
+                        prefs.edit()
+                            .putString("last_protocol", attempt.protocol.key)
+                            .putInt("last_port", attempt.port)
+                            .putString("last_server", server.title)
+                            .apply()
+                        attemptStatus = null
+                        attemptDetail = null
+                        WindTunnelService.markVerified()
+                        runOnUiThread { renderStatus() }
+                        return@execute
                     }
+                    lastError = "${attempt.protocol.label} پورت ${attempt.port} وصل شد ولی اینترنت رد نشد"
+                    stopTunnelAndWait()
+                } catch (e: Exception) {
+                    lastError = e.message ?: "${attempt.protocol.label} ناموفق بود"
+                    stopTunnelAndWait()
                 }
-                intent
-            },
-            onDone = { intent -> startForegroundService(intent) },
+            }
+            if (generation != connectGeneration) return@execute
+            attemptStatus = "وصل نشد"
+            attemptDetail = lastError
+            WindTunnelService.markFailed(lastError)
+            runOnUiThread {
+                renderStatus()
+                Toast.makeText(this, "وصل نشد: $lastError", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun stopTunnelAndWait() {
+        startService(Intent(this, WindTunnelService::class.java))
+        val deadline = System.currentTimeMillis() + 4_000
+        while (WindTunnelService.state != TunnelState.DISCONNECTED &&
+            WindTunnelService.state != TunnelState.FAILED &&
+            System.currentTimeMillis() < deadline
+        ) Thread.sleep(150)
+    }
+
+    /** Real connectivity check through the tunnel's local SOCKS inbound. */
+    private fun verifyThroughTunnel(): Boolean {
+        val proxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            InetSocketAddress.createUnresolved("127.0.0.1", VERIFY_SOCKS_PORT),
         )
+        val urls = listOf(
+            "https://www.gstatic.com/generate_204",
+            "http://cp.cloudflare.com/generate_204",
+        )
+        repeat(2) {
+            for (url in urls) {
+                val ok = runCatching {
+                    val connection = URL(url).openConnection(proxy) as HttpURLConnection
+                    connection.connectTimeout = 6_000
+                    connection.readTimeout = 6_000
+                    connection.instanceFollowRedirects = false
+                    val code = connection.responseCode
+                    connection.disconnect()
+                    code == 204 || code == 200
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+            Thread.sleep(800)
+        }
+        return false
     }
 
     private fun disconnect() {
+        connectGeneration++
+        attemptStatus = null
+        attemptDetail = null
         startService(Intent(this, WindTunnelService::class.java))
+        renderStatus()
     }
 
     private inner class ServerAdapter : BaseAdapter() {

@@ -23,7 +23,7 @@ private fun jsonObject(vararg pairs: Pair<String, Any>): JSONObject =
 
 private fun jsonArray(vararg items: Any): JSONArray = JSONArray(items.toList())
 
-fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): JSONObject {
+fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials, port: Int = 443): JSONObject {
     val endpoints = hostnames.mapNotNull { hostname ->
         val address = runCatching {
             InetAddress.getAllByName(hostname)
@@ -47,7 +47,7 @@ fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): 
                 "type" to "http",
                 "tag" to outboundTags[index],
                 "server" to ip,
-                "server_port" to 443,
+                "server_port" to port,
                 "username" to credentials.username,
                 "password" to credentials.password,
                 "tls" to jsonObject("enabled" to true, "server_name" to hostname),
@@ -115,6 +115,12 @@ fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): 
         ),
         "inbounds" to jsonArray(
             jsonObject(
+                "type" to "socks",
+                "tag" to "socks-in",
+                "listen" to "127.0.0.1",
+                "listen_port" to VERIFY_SOCKS_PORT,
+            ),
+            jsonObject(
                 "type" to "tun",
                 "tag" to "tun-in",
                 "address" to jsonArray("172.19.0.1/30", "fdfe:dcba:9876::1/126"),
@@ -145,6 +151,9 @@ fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): 
 }
 
 private const val PROXY_TAG = "proxy"
+
+/** Local SOCKS inbound used only to verify real connectivity through the tunnel. */
+const val VERIFY_SOCKS_PORT = 20808
 
 /** Shared DNS/TUN/route shell; [endpoint] becomes the final outbound. */
 private fun tunnelShell(endpoint: JSONObject, dnsServer: String): JSONObject {
@@ -182,6 +191,12 @@ private fun tunnelShell(endpoint: JSONObject, dnsServer: String): JSONObject {
         ),
         "inbounds" to jsonArray(
             jsonObject(
+                "type" to "socks",
+                "tag" to "socks-in",
+                "listen" to "127.0.0.1",
+                "listen_port" to VERIFY_SOCKS_PORT,
+            ),
+            jsonObject(
                 "type" to "tun",
                 "tag" to "tun-in",
                 "address" to jsonArray("172.19.0.1/30", "fdfe:dcba:9876::1/126"),
@@ -218,6 +233,7 @@ fun buildWireGuardConfig(
     server: ServerLocation,
     privateKey: String,
     registration: WgRegistration,
+    port: Int = 443,
 ): JSONObject {
     require(server.wgPubkey.isNotEmpty()) { "این سرور WireGuard ندارد؛ سرور دیگری را امتحان کن." }
     val publicKey = WireGuardKeys.publicKey(privateKey)
@@ -227,7 +243,7 @@ fun buildWireGuardConfig(
         ?: throw IllegalStateException("آدرس سرور WireGuard پیدا نشد")
     val peer = jsonObject(
         "address" to endpointIp,
-        "port" to 443,
+        "port" to port,
         "public_key" to server.wgPubkey,
         "allowed_ips" to jsonArray("0.0.0.0/0"),
         "persistent_keepalive_interval" to 25,
@@ -255,6 +271,7 @@ fun buildOpenVpnConfig(
     credentials: TunnelCredentials,
     template: String,
     udp: Boolean,
+    port: Int = 443,
 ): JSONObject {
     val serverIp = server.nodes.firstOrNull { it.ip2.isNotEmpty() }?.ip2
         ?: resolveIpv4(server.ovpnHostname)
@@ -287,7 +304,7 @@ fun buildOpenVpnConfig(
         "tag" to PROXY_TAG,
         "mode" to "tls",
         "server" to serverIp,
-        "server_port" to 443,
+        "server_port" to port,
         "network" to if (udp) "udp" else "tcp",
         "username" to credentials.username,
         "password" to credentials.password,

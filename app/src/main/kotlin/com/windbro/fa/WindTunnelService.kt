@@ -69,6 +69,13 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         @Volatile var activePort: Int = 443
             private set
         var listener: ((TunnelState) -> Unit)? = null
+        /** True once the engine started; CONNECTED is published only after
+         *  MainActivity verifies real traffic through the tunnel. */
+        @Volatile var engineReady: Boolean = false
+            private set
+
+        fun markVerified() = publish(TunnelState.CONNECTED)
+        fun markFailed(message: String) = publish(TunnelState.FAILED, message)
 
         private fun publish(newState: TunnelState, failure: String? = null) {
             state = newState
@@ -109,8 +116,9 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
                 } else {
                     buildTunnelConfig(hosts!!.toList(), credentials)
                 }
+                engineReady = false
                 commandServer!!.startOrReloadService(config.toString(), OverrideOptions())
-                publish(TunnelState.CONNECTED)
+                engineReady = true
             } catch (e: Exception) {
                 Log.e(TAG, "connect failed", e)
                 shutdown()
@@ -142,6 +150,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private fun shutdown() {
+        engineReady = false
         runCatching { commandServer?.closeService() }
         runCatching { commandServer?.close() }
         commandServer = null

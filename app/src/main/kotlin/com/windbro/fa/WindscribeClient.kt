@@ -28,6 +28,7 @@ data class TunnelCredentials(val username: String, val password: String)
 
 /** Protocols the official apps offer free accounts, plus our HTTPS proxy mode. */
 enum class TunnelProtocol(val key: String, val label: String, val port: Int) {
+    AUTO("auto", "خودکار", 443),
     HTTPS("https", "HTTPS/TLS", 443),
     WIREGUARD("wg", "WireGuard", 443),
     OPENVPN_TCP("tcp", "OpenVPN TCP", 443),
@@ -36,7 +37,7 @@ enum class TunnelProtocol(val key: String, val label: String, val port: Int) {
 
     companion object {
         fun fromKey(key: String?): TunnelProtocol =
-            entries.firstOrNull { it.key == key } ?: HTTPS
+            entries.firstOrNull { it.key == key } ?: AUTO
     }
 }
 
