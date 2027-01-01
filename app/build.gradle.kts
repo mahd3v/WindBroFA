@@ -22,8 +22,8 @@ android {
         applicationId = "com.windbro.fa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 105
-        versionName = "1.0.2"
+        versionCode = 106
+        versionName = "1.0.3"
     }
 
     signingConfigs {

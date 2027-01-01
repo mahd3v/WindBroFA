@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -24,11 +25,43 @@ data class AccountSession(
     val allowedLocations: List<String>,
 )
 data class TunnelCredentials(val username: String, val password: String)
+
+/** Protocols the official apps offer free accounts, plus our HTTPS proxy mode. */
+enum class TunnelProtocol(val key: String, val label: String, val port: Int) {
+    HTTPS("https", "HTTPS/TLS", 443),
+    WIREGUARD("wg", "WireGuard", 443),
+    OPENVPN_TCP("tcp", "OpenVPN TCP", 443),
+    OPENVPN_UDP("udp", "OpenVPN UDP", 443),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): TunnelProtocol =
+            entries.firstOrNull { it.key == key } ?: HTTPS
+    }
+}
+
+data class ServerNode(
+    val hostname: String,
+    val ip: String,
+    val ip2: String,
+    val ip3: String,
+)
+
 data class ServerLocation(
     val title: String,
     val countryCode: String,
     val premiumOnly: Boolean,
     val hostnames: List<String>,
+    val wgPubkey: String = "",
+    val wgEndpoint: String = "",
+    val ovpnHostname: String = "",
+    val nodes: List<ServerNode> = emptyList(),
+)
+
+data class WgRegistration(
+    val presharedKey: String,
+    val allowedIps: String,
+    val hashedCidr: String,
 )
 
 class WindscribeException(message: String, val code: String? = null) : Exception(message)
@@ -99,10 +132,58 @@ class WindscribeClient {
         }
     }
 
-    fun fetchTunnelCredentials(authHash: String): TunnelCredentials {
-        val reply = request("GET", { t -> signedPath("ServerCredentials", t, authenticated = true) }, bearer = authHash) as JSONObject
+    fun fetchTunnelCredentials(authHash: String): TunnelCredentials =
+        fetchCredentials(authHash, type = null)
+
+    /** OpenVPN username/password, separate from the proxy credentials. */
+    fun fetchOpenVpnCredentials(authHash: String): TunnelCredentials =
+        fetchCredentials(authHash, type = "openvpn")
+
+    private fun fetchCredentials(authHash: String, type: String?): TunnelCredentials {
+        val reply = request(
+            "GET",
+            { t ->
+                val base = signedPath("ServerCredentials", t, authenticated = true, platform = "android")
+                if (type == null) base else "$base&type=$type"
+            },
+            bearer = authHash,
+        ) as JSONObject
         fun decode(key: String) = String(Base64.getDecoder().decode(reply.getString(key)), Charsets.UTF_8)
         return TunnelCredentials(decode("username"), decode("password"))
+    }
+
+    /**
+     * Registers our WireGuard public key with the account (free accounts
+     * included, same call the official apps make) and returns the preshared
+     * key plus the address range the tunnel IP is derived from.
+     */
+    fun registerWireGuardKey(authHash: String, publicKey: String, deviceId: String): WgRegistration {
+        val form = mapOf(
+            "wg_pubkey" to publicKey,
+            "device_id" to deviceId,
+            "platform" to "android",
+            "app_version" to "1.0.3",
+        )
+        val reply = requestForm("WgConfigs/init", form, bearer = authHash) as JSONObject
+        val config = reply.optJSONObject("config") ?: reply
+        val cidrs = config.optJSONArray("HashedCIDR")
+        return WgRegistration(
+            presharedKey = config.optString("PresharedKey"),
+            allowedIps = config.optString("AllowedIPs").ifEmpty { "0.0.0.0/0" },
+            hashedCidr = cidrs?.optString(0)?.ifEmpty { null } ?: "100.64.0.0/10",
+        )
+    }
+
+    /** Raw OpenVPN template (base64) with the CA and tls-auth key inside. */
+    fun fetchOpenVpnTemplate(authHash: String): String {
+        val raw = requestRaw(
+            { t -> signedPath("ServerConfigs", t, authenticated = true, platform = "android") + "&ovpn_version=2.6" },
+            bearer = authHash,
+        ).trim()
+        val decoded = runCatching {
+            String(Base64.getMimeDecoder().decode(raw), Charsets.UTF_8)
+        }.getOrDefault(raw)
+        return if (decoded.contains("<ca>") || decoded.contains("client")) decoded else raw
     }
 
     fun fetchServers(session: AccountSession): List<ServerLocation> {
@@ -112,6 +193,25 @@ class WindscribeClient {
             path += "?alc=" + session.allowedLocations.joinToString(",")
         }
         val countries = request("GET", { path }, assetsHost = true) as JSONArray
+        // The mobile list carries node IPs (ip/ip2/ip3) per group; merge by group id.
+        val nodesByGroup = runCatching {
+            val mobile = request("GET", { "serverlist/mob-v2/$tier/1" }, assetsHost = true) as JSONArray
+            val map = HashMap<String, List<ServerNode>>()
+            for (country in mobile.objects()) {
+                for (group in country.optJSONArray("groups")?.objects() ?: emptyList()) {
+                    val nodes = (group.optJSONArray("nodes")?.objects() ?: emptyList()).map { node ->
+                        ServerNode(
+                            hostname = node.optString("hostname"),
+                            ip = node.optString("ip"),
+                            ip2 = node.optString("ip2"),
+                            ip3 = node.optString("ip3"),
+                        )
+                    }.filter { it.ip.isNotEmpty() || it.ip2.isNotEmpty() || it.ip3.isNotEmpty() }
+                    if (nodes.isNotEmpty()) map[group.optString("id")] = nodes
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
         val result = mutableListOf<ServerLocation>()
         for (country in countries.objects()) {
             val groups = country.optJSONArray("groups") ?: continue
@@ -130,6 +230,10 @@ class WindscribeClient {
                     countryCode = country.optString("country_code"),
                     premiumOnly = group.optInt("pro") != 0,
                     hostnames = hosts,
+                    wgPubkey = group.optString("wg_pubkey"),
+                    wgEndpoint = group.optString("wg_endpoint"),
+                    ovpnHostname = group.optString("ovpn_x509"),
+                    nodes = nodesByGroup[group.optString("id")] ?: emptyList(),
                 )
             }
         }
@@ -147,8 +251,13 @@ class WindscribeClient {
         )
     }
 
-    private fun signedPath(endpoint: String, timeSeconds: Long, authenticated: Boolean): String {
-        val base = "$endpoint?platform=chrome&time=$timeSeconds"
+    private fun signedPath(
+        endpoint: String,
+        timeSeconds: Long,
+        authenticated: Boolean,
+        platform: String = "chrome",
+    ): String {
+        val base = "$endpoint?platform=$platform&time=$timeSeconds"
         return if (authenticated) base
         else base + "&client_auth_hash=" + digestHex("MD5", CLIENT_SALT + timeSeconds)
     }
@@ -214,6 +323,83 @@ class WindscribeClient {
             }
         }
         throw WindscribeException("دسترسی به سرور Windscribe ممکن نشد. اینترنت یا DNS را بررسی کن. (${lastFailure?.message})")
+    }
+
+    /** POST with form-encoded body, the shape the official apps use. */
+    private fun requestForm(endpoint: String, form: Map<String, String>, bearer: String): Any {
+        val body = form.entries.joinToString("&") { (key, value) ->
+            URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
+        }
+        return requestRawBody(endpoint, body, bearer, parseJson = true)
+    }
+
+    private fun requestRaw(pathForTime: (Long) -> String, bearer: String): String {
+        val candidates = listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
+        var lastFailure: Exception? = null
+        for (domain in candidates) {
+            try {
+                val connection = URL(
+                    "https://api.$domain/${pathForTime(System.currentTimeMillis() / 1000)}",
+                ).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 15_000
+                connection.setRequestProperty("User-Agent", BROWSER_UA)
+                connection.setRequestProperty("Authorization", "Bearer $bearer")
+                val status = connection.responseCode
+                val text = (if (status < 400) connection.inputStream else connection.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (status >= 400) throw WindscribeException("خطای سرور (HTTP $status)")
+                workingDomain = domain
+                return text
+            } catch (e: WindscribeException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+            }
+        }
+        throw WindscribeException("دسترسی به سرور Windscribe ممکن نشد. (${lastFailure?.message})")
+    }
+
+    private fun requestRawBody(endpoint: String, body: String, bearer: String, parseJson: Boolean): Any {
+        val candidates = listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
+        var lastFailure: Exception? = null
+        for (domain in candidates) {
+            try {
+                val connection = URL("https://api.$domain/$endpoint")
+                    .openConnection(Proxy.NO_PROXY) as HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 15_000
+                connection.doOutput = true
+                connection.setRequestProperty("User-Agent", BROWSER_UA)
+                connection.setRequestProperty("Authorization", "Bearer $bearer")
+                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val status = connection.responseCode
+                val text = (if (status < 400) connection.inputStream else connection.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val parsed = runCatching { JSONObject(text) }.getOrNull()
+                if (parsed != null && parsed.has("errorCode")) {
+                    val raw = parsed.optString("errorMessage", "")
+                    throw WindscribeException(
+                        if (raw.isNotBlank()) raw else "خطای نامشخص از سرور",
+                        parsed.opt("errorCode")?.toString(),
+                    )
+                }
+                if (status >= 400) throw WindscribeException("خطای سرور (HTTP $status)")
+                workingDomain = domain
+                return if (parseJson && parsed != null) {
+                    if (parsed.has("data")) parsed.get("data") else parsed
+                } else {
+                    text
+                }
+            } catch (e: WindscribeException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+            }
+        }
+        throw WindscribeException("دسترسی به سرور Windscribe ممکن نشد. (${lastFailure?.message})")
     }
 
     private fun JSONArray.objects(): List<JSONObject> =

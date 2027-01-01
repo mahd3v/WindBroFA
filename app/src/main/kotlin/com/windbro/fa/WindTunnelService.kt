@@ -46,6 +46,10 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         const val EXTRA_USERNAME = "username"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_LABEL = "label"
+        const val EXTRA_CONFIG = "config"
+        const val EXTRA_PROTOCOL = "protocol"
+        const val EXTRA_PORT = "port"
+        const val EXTRA_HOST = "host"
         private const val TAG = "WindBroFA"
         private const val CHANNEL_ID = "windbro_tunnel"
         private const val NOTIFICATION_ID = 1
@@ -60,8 +64,10 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
             private set
         @Volatile var activeHost: String? = null
             private set
-        const val PROTOCOL = "HTTPS/TLS"
-        const val PORT = 443
+        @Volatile var activeProtocol: String = "HTTPS/TLS"
+            private set
+        @Volatile var activePort: Int = 443
+            private set
         var listener: ((TunnelState) -> Unit)? = null
 
         private fun publish(newState: TunnelState, failure: String? = null) {
@@ -80,22 +86,29 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val hosts = intent?.getStringArrayExtra(EXTRA_HOSTS)
-        if (hosts.isNullOrEmpty()) {
+        val configJson = intent?.getStringExtra(EXTRA_CONFIG).orEmpty()
+        if (configJson.isEmpty() && hosts.isNullOrEmpty()) {
             worker.execute { shutdown() }
             return START_NOT_STICKY
         }
         val credentials = TunnelCredentials(
-            username = intent.getStringExtra(EXTRA_USERNAME).orEmpty(),
-            password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty(),
+            username = intent?.getStringExtra(EXTRA_USERNAME).orEmpty(),
+            password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty(),
         )
-        activeLabel = intent.getStringExtra(EXTRA_LABEL)
-        activeHost = hosts.firstOrNull()
+        activeLabel = intent?.getStringExtra(EXTRA_LABEL)
+        activeProtocol = intent?.getStringExtra(EXTRA_PROTOCOL) ?: "HTTPS/TLS"
+        activePort = intent?.getIntExtra(EXTRA_PORT, 443) ?: 443
+        activeHost = intent?.getStringExtra(EXTRA_HOST) ?: hosts?.firstOrNull()
         showForegroundNotification()
         worker.execute {
             try {
                 publish(TunnelState.CONNECTING)
                 ensureEngine()
-                val config = buildTunnelConfig(hosts.toList(), credentials)
+                val config = if (configJson.isNotEmpty()) {
+                    org.json.JSONObject(configJson)
+                } else {
+                    buildTunnelConfig(hosts!!.toList(), credentials)
+                }
                 commandServer!!.startOrReloadService(config.toString(), OverrideOptions())
                 publish(TunnelState.CONNECTED)
             } catch (e: Exception) {

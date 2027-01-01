@@ -411,7 +411,7 @@ class MainActivity : Activity() {
         clearTicketRefs()
         pageContainer.removeAllViews()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.2", showExit = false), columnParams(48))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.3", showExit = false), columnParams(48))
         content.addView(
             textView("با حساب Windscribe وارد شو؛ رمزت ذخیره نمی‌شود.", 15f, Palette.muted),
             columnParams(18),
@@ -533,7 +533,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         clearTicketRefs()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.2", showExit = true))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.3", showExit = true))
 
         val ticket = column().apply {
             background = rounded(Palette.green, 28)
@@ -721,6 +721,36 @@ class MainActivity : Activity() {
         val body = column()
 
         val connectionCard = settingsCard("اتصال")
+        val protocolDescriptions = mapOf(
+            TunnelProtocol.HTTPS to "پروکسی امن روی پورت 443 · بدون UDP",
+            TunnelProtocol.WIREGUARD to "UDP روی پورت 443 · سریع، UDP دارد",
+            TunnelProtocol.OPENVPN_TCP to "TCP روی پورت 443 · پایدارتر در ایران",
+            TunnelProtocol.OPENVPN_UDP to "UDP روی پورت 443 · UDP دارد",
+        )
+        for (protocol in TunnelProtocol.entries) {
+            val isChosen = protocol == selectedProtocol()
+            connectionCard.addView(
+                settingsRow(
+                    protocol.label,
+                    protocolDescriptions[protocol] ?: "",
+                    textView(if (isChosen) "انتخاب‌شده" else "انتخاب", 14f,
+                        if (isChosen) Palette.white else Palette.green, bold = true).apply {
+                        background = rounded(if (isChosen) Palette.green else Palette.chip, 14)
+                        setPadding(dp(16), dp(10), dp(16), dp(10))
+                        setOnClickListener {
+                            prefs.edit().putString("protocol", protocol.key).apply()
+                            showSettings()
+                        }
+                    },
+                ),
+            )
+        }
+        connectionCard.addView(
+            textView(
+                "Stealth و WStunnel هنوز در این نسخه نیستند؛ هر چهار پروتکل بالا با حساب رایگان کار می‌کنند.",
+                12f, Palette.muted,
+            ).apply { setPadding(0, dp(10), 0, 0) },
+        )
         connectionCard.addView(
             settingsRow(
                 "قطع اضطراری",
@@ -766,7 +796,7 @@ class MainActivity : Activity() {
         body.addView(appCard, columnParams(14))
 
         val updateCard = settingsCard("بروزرسانی")
-        updateStatus = textView("نسخه فعلی: 1.0.2", 13f, Palette.muted)
+        updateStatus = textView("نسخه فعلی: 1.0.3", 13f, Palette.muted)
         updateButton = actionButton("بروزرسانی") { checkForUpdate() }.apply {
             textSize = 15f
             background = rounded(Palette.yellow, 28)
@@ -822,7 +852,7 @@ class MainActivity : Activity() {
 
     private fun fetchUpdateInfo(): UpdateInfo {
         val connection = URL(
-            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.2",
+            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.3",
         ).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
@@ -837,7 +867,7 @@ class MainActivity : Activity() {
                 ?: throw Exception("فایل بروزرسانی پیدا نشد")
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
-                if (asset.optString("name") == "WindBroFA-v1.0.2.apk") {
+                if (asset.optString("name") == "WindBroFA-v1.0.3.apk") {
                     return UpdateInfo(
                         downloadUrl = asset.getString("browser_download_url"),
                         sizeBytes = asset.optLong("size"),
@@ -1050,16 +1080,21 @@ class MainActivity : Activity() {
         }
         ticketDetail?.text = if (state == TunnelState.CONNECTED || state == TunnelState.CONNECTING) {
             val host = WindTunnelService.activeHost ?: server?.hostnames?.firstOrNull() ?: ""
-            "پروتکل: ${WindTunnelService.PROTOCOL}   پورت: ${WindTunnelService.PORT}" +
+            "پروتکل: ${WindTunnelService.activeProtocol}   پورت: ${WindTunnelService.activePort}" +
                 if (host.isNotEmpty()) "   میزبان: $host" else ""
         } else {
-            "پروتکل: ${WindTunnelService.PROTOCOL}   پورت: ${WindTunnelService.PORT}"
+            val protocol = selectedProtocol()
+            "پروتکل: ${protocol.label}   پورت: ${protocol.port}"
         }
         val busy = state == TunnelState.CONNECTED || state == TunnelState.CONNECTING
         powerButton?.text = if (busy) "قطع اتصال" else "اتصال"
         powerButton?.background = rounded(if (busy) Palette.danger else Palette.yellow, 18)
         powerButton?.setTextColor(if (busy) Palette.white else Palette.ink)
     }
+
+    private fun selectedProtocol(): TunnelProtocol = TunnelProtocol.fromKey(
+        getSharedPreferences("windbro", MODE_PRIVATE).getString("protocol", null),
+    )
 
     private fun fastestServer(): ServerLocation? =
         pingResults.filterValues { it >= 0 }.minByOrNull { it.value }?.key
@@ -1126,14 +1161,50 @@ class MainActivity : Activity() {
     private fun connect() {
         val server = selected ?: return
         val hash = vault.sessionHash ?: return
-        runInBackground({ client.fetchTunnelCredentials(hash) }, onDone = { credentials ->
-            val intent = Intent(this, WindTunnelService::class.java)
-                .putExtra(WindTunnelService.EXTRA_HOSTS, server.hostnames.toTypedArray())
-                .putExtra(WindTunnelService.EXTRA_USERNAME, credentials.username)
-                .putExtra(WindTunnelService.EXTRA_PASSWORD, credentials.password)
-                .putExtra(WindTunnelService.EXTRA_LABEL, server.title)
-            startForegroundService(intent)
-        })
+        val protocol = selectedProtocol()
+        runInBackground(
+            {
+                val intent = Intent(this, WindTunnelService::class.java)
+                    .putExtra(WindTunnelService.EXTRA_LABEL, server.title)
+                    .putExtra(WindTunnelService.EXTRA_PROTOCOL, protocol.label)
+                    .putExtra(WindTunnelService.EXTRA_PORT, protocol.port)
+                when (protocol) {
+                    TunnelProtocol.HTTPS -> {
+                        val credentials = client.fetchTunnelCredentials(hash)
+                        intent.putExtra(WindTunnelService.EXTRA_HOSTS, server.hostnames.toTypedArray())
+                            .putExtra(WindTunnelService.EXTRA_USERNAME, credentials.username)
+                            .putExtra(WindTunnelService.EXTRA_PASSWORD, credentials.password)
+                            .putExtra(WindTunnelService.EXTRA_HOST, server.hostnames.firstOrNull())
+                    }
+                    TunnelProtocol.WIREGUARD -> {
+                        val privateKey = vault.wgPrivateKey
+                            ?: WireGuardKeys.generatePrivateKey().also { vault.wgPrivateKey = it }
+                        val registration = client.registerWireGuardKey(
+                            hash,
+                            WireGuardKeys.publicKey(privateKey),
+                            vault.deviceId,
+                        )
+                        val config = buildWireGuardConfig(server, privateKey, registration)
+                        intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
+                            .putExtra(WindTunnelService.EXTRA_HOST, server.wgEndpoint)
+                    }
+                    TunnelProtocol.OPENVPN_TCP, TunnelProtocol.OPENVPN_UDP -> {
+                        val credentials = client.fetchOpenVpnCredentials(hash)
+                        val template = client.fetchOpenVpnTemplate(hash)
+                        val config = buildOpenVpnConfig(
+                            server,
+                            credentials,
+                            template,
+                            udp = protocol == TunnelProtocol.OPENVPN_UDP,
+                        )
+                        intent.putExtra(WindTunnelService.EXTRA_CONFIG, config.toString())
+                            .putExtra(WindTunnelService.EXTRA_HOST, server.ovpnHostname)
+                    }
+                }
+                intent
+            },
+            onDone = { intent -> startForegroundService(intent) },
+        )
     }
 
     private fun disconnect() {
