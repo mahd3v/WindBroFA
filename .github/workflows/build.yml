@@ -73,15 +73,15 @@ jobs:
       - name: Build release APK
         run: gradle :app:assembleRelease --stacktrace
 
-      - name: Publish v1.0.3 release
+      - name: Publish v1.0.4 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk WindBroFA-v1.0.3.apk
-          if gh release view v1.0.3 > /dev/null 2>&1; then
-            gh release upload v1.0.3 WindBroFA-v1.0.3.apk --clobber
+          cp app/build/outputs/apk/release/app-release.apk WindBroFA-v1.0.4.apk
+          if gh release view v1.0.4 > /dev/null 2>&1; then
+            gh release upload v1.0.4 WindBroFA-v1.0.4.apk --clobber
           else
-            gh release create v1.0.3 WindBroFA-v1.0.3.apk \
-              --title "ویندبرو 1.0.3" \
+            gh release create v1.0.4 WindBroFA-v1.0.4.apk \
+              --title "ویندبرو 1.0.4" \
               --notes "کلاینت فارسی Windscribe: ورود با حساب، پینگ سرورها، اتصال سریع با sing-box. اندروید 8+ و arm64."
           fi
