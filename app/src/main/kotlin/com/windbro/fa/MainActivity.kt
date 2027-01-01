@@ -149,6 +149,9 @@ class MainActivity : Activity() {
 
     private val client = WindscribeClient()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    // Updates get their own thread: sharing ioExecutor meant a tap could sit
+    // queued behind server loading / protocol attempts and look dead.
+    private val updateExecutor = Executors.newSingleThreadExecutor()
     private val pingExecutor = Executors.newFixedThreadPool(12)
     private lateinit var vault: SessionVault
     private lateinit var pageContainer: LinearLayout
@@ -174,6 +177,7 @@ class MainActivity : Activity() {
     private var updateStatus: TextView? = null
     private var updateButton: Button? = null
     @Volatile private var updateCancelled = false
+    @Volatile private var updateBusy = false
     @Volatile private var connectGeneration = 0
     @Volatile private var attemptStatus: String? = null
     @Volatile private var attemptDetail: String? = null
@@ -317,6 +321,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         pingExecutor.shutdownNow()
         ioExecutor.shutdown()
+        updateExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -414,7 +419,7 @@ class MainActivity : Activity() {
         clearTicketRefs()
         pageContainer.removeAllViews()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.4", showExit = false), columnParams(48))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.5", showExit = false), columnParams(48))
         content.addView(
             textView("با حساب Windscribe وارد شو؛ رمزت ذخیره نمی‌شود.", 15f, Palette.muted),
             columnParams(18),
@@ -536,7 +541,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         clearTicketRefs()
         val content = column()
-        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.4", showExit = true))
+        content.addView(header("ویندبرو", "سفر امن · نسخه 1.0.5", showExit = true))
 
         val ticket = column().apply {
             background = rounded(Palette.green, 28)
@@ -800,7 +805,7 @@ class MainActivity : Activity() {
         body.addView(appCard, columnParams(14))
 
         val updateCard = settingsCard("بروزرسانی")
-        updateStatus = textView("نسخه فعلی: 1.0.4", 13f, Palette.muted)
+        updateStatus = textView("نسخه فعلی: 1.0.5", 13f, Palette.muted)
         updateButton = actionButton("بروزرسانی") { checkForUpdate() }.apply {
             textSize = 15f
             background = rounded(Palette.yellow, 28)
@@ -833,9 +838,16 @@ class MainActivity : Activity() {
 
     // ---------- in-app update ----------
 
-    private data class UpdateInfo(val downloadUrl: String, val sizeBytes: Long, val digest: String?)
+    private data class UpdateInfo(
+        val versionName: String,
+        val versionCode: Long?,
+        val downloadUrl: String,
+        val sizeBytes: Long,
+        val digest: String?,
+    )
 
     private fun setUpdateBusy(busy: Boolean, status: String) {
+        updateBusy = busy
         updateButton?.isEnabled = !busy
         updateButton?.alpha = if (busy) 0.55f else 1f
         updateStatus?.text = status
@@ -854,64 +866,128 @@ class MainActivity : Activity() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun currentVersionName(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.5"
+
+    private fun currentVersionCode(): Long {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }
+
+    /** Numeric dotted-version compare: negative / zero / positive. */
+    private fun compareVersions(left: String, right: String): Int {
+        fun parts(version: String) = version.trim().removePrefix("v")
+            .substringBefore('-').substringBefore('+')
+            .split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val a = parts(left)
+        val b = parts(right)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val diff = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
     private fun fetchUpdateInfo(): UpdateInfo {
         val connection = URL(
-            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.4",
+            "https://api.github.com/repos/mahd3v/WindBroFA/releases/latest",
         ).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
+        connection.instanceFollowRedirects = true
         connection.setRequestProperty("Accept", "application/vnd.github+json")
-        connection.setRequestProperty("User-Agent", "WindBroFA")
+        connection.setRequestProperty("User-Agent", "WindBroFA/${currentVersionName()}")
         try {
-            if (connection.responseCode != 200) {
-                throw Exception("بررسی بروزرسانی ناموفق بود (${connection.responseCode})")
+            val code = connection.responseCode
+            if (code != 200) {
+                throw Exception(
+                    when (code) {
+                        403, 429 -> "محدودیت موقت گیت‌هاب؛ چند دقیقه بعد دوباره تلاش کن ($code)"
+                        404 -> "ریلیز جدیدی روی گیت‌هاب پیدا نشد (404)"
+                        else -> "بررسی بروزرسانی ناموفق بود؛ پاسخ سرور $code"
+                    },
+                )
             }
-            val body = connection.inputStream.bufferedReader().readText()
-            val assets = org.json.JSONObject(body).optJSONArray("assets")
-                ?: throw Exception("فایل بروزرسانی پیدا نشد")
+            val release = org.json.JSONObject(
+                connection.inputStream.bufferedReader().readText(),
+            )
+            val tag = release.optString("tag_name").trim()
+            if (tag.isEmpty()) throw Exception("نسخه آخرین ریلیز مشخص نیست")
+            val versionName = tag.removePrefix("v").substringBefore('-').substringBefore('+')
+            // Optional versionCode in tags like v1.0.6+109 or v1.0.6-109.
+            val versionCode = Regex("""[+-](\d+)$""").find(tag)
+                ?.groupValues?.getOrNull(1)?.toLongOrNull()
+            val assets = release.optJSONArray("assets")
+                ?: throw Exception("فایل بروزرسانی در آخرین ریلیز پیدا نشد")
+            var fallback: UpdateInfo? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.getJSONObject(i)
-                if (asset.optString("name") == "WindBroFA-v1.0.4.apk") {
-                    return UpdateInfo(
-                        downloadUrl = asset.getString("browser_download_url"),
-                        sizeBytes = asset.optLong("size"),
-                        digest = asset.optString("digest")
-                            .removePrefix("sha256:").ifEmpty { null },
-                    )
-                }
+                val name = asset.optString("name")
+                if (!name.endsWith(".apk", ignoreCase = true)) continue
+                val info = UpdateInfo(
+                    versionName = versionName,
+                    versionCode = versionCode,
+                    downloadUrl = asset.getString("browser_download_url"),
+                    sizeBytes = asset.optLong("size"),
+                    digest = asset.optString("digest")
+                        .removePrefix("sha256:").ifEmpty { null },
+                )
+                if (name == "WindBroFA-v$versionName.apk") return info
+                if (fallback == null) fallback = info
             }
-            throw Exception("فایل بروزرسانی پیدا نشد")
+            return fallback ?: throw Exception("فایل بروزرسانی در آخرین ریلیز پیدا نشد")
         } finally {
             connection.disconnect()
         }
     }
 
     private fun checkForUpdate() {
-        setUpdateBusy(true, "در حال بررسی…")
-        runInBackground({
-            val info = fetchUpdateInfo()
-            val ownHash = sha256Hex(File(applicationInfo.sourceDir))
-            info to (info.digest != null && info.digest.equals(ownHash, ignoreCase = true))
-        }, onDone = { (info, isCurrent) ->
-            if (isCurrent) {
-                setUpdateBusy(false, "آخرین نسخه را دارید")
-            } else {
-                setUpdateBusy(false, "نسخه جدید آماده است")
-                val sizeMb = if (info.sizeBytes > 0) {
-                    " (حجم: ${info.sizeBytes / (1024 * 1024)} مگابایت)"
-                } else {
-                    ""
+        if (updateBusy) return
+        setUpdateBusy(true, "در حال بررسی نسخه جدید…")
+        Toast.makeText(this, "در حال بررسی بروزرسانی…", Toast.LENGTH_SHORT).show()
+        updateExecutor.execute {
+            try {
+                val info = fetchUpdateInfo()
+                val newerByName = compareVersions(info.versionName, currentVersionName()) > 0
+                val newerByCode = info.versionCode != null &&
+                    info.versionCode > currentVersionCode()
+                val isNewer = newerByName || newerByCode
+                runOnUiThread {
+                    if (!isNewer) {
+                        setUpdateBusy(false, "آخرین نسخه را دارید (${currentVersionName()})")
+                        Toast.makeText(
+                            this,
+                            "آخرین نسخه را دارید",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        setUpdateBusy(false, "نسخه ${info.versionName} آماده است")
+                        val sizeMb = if (info.sizeBytes > 0) {
+                            " (حجم: ${info.sizeBytes / (1024 * 1024)} مگابایت)"
+                        } else {
+                            ""
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("بروزرسانی")
+                            .setMessage(
+                                "نسخه ${info.versionName} ویندبرو آماده است$sizeMb. " +
+                                    "دانلود و نصب شود؟",
+                            )
+                            .setPositiveButton("دانلود و نصب") { _, _ -> downloadUpdate(info) }
+                            .setNegativeButton("بعداً", null)
+                            .show()
+                    }
                 }
-                AlertDialog.Builder(this)
-                    .setTitle("بروزرسانی")
-                    .setMessage("نسخه جدید ویندبرو آماده است$sizeMb. دانلود و نصب شود؟")
-                    .setPositiveButton("دانلود و نصب") { _, _ -> downloadUpdate(info) }
-                    .setNegativeButton("بعداً", null)
-                    .show()
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "بررسی بروزرسانی ناموفق بود؛ اینترنت را بررسی کن"
+                runOnUiThread {
+                    setUpdateBusy(false, message)
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
             }
-        }, onError = {
-            setUpdateBusy(false, "بررسی بروزرسانی ناموفق بود؛ اینترنت را بررسی کن")
-        })
+        }
     }
 
     private fun downloadUpdate(info: UpdateInfo) {
@@ -951,7 +1027,7 @@ class MainActivity : Activity() {
             .setNegativeButton("لغو") { _, _ -> updateCancelled = true }
             .show()
 
-        ioExecutor.execute {
+        updateExecutor.execute {
             try {
                 val target = File(cacheDir, UpdateFileProvider.UPDATE_FILE_NAME)
                 val connection = URL(info.downloadUrl).openConnection() as HttpURLConnection
@@ -992,6 +1068,23 @@ class MainActivity : Activity() {
                     target.delete()
                     throw Exception("فایل دانلودشده سالم نیست؛ دوباره تلاش کن")
                 }
+                val archive = packageManager.getPackageArchiveInfo(target.absolutePath, 0)
+                    ?: throw Exception("فایل دانلودشده قابل نصب نیست؛ دوباره تلاش کن")
+                if (archive.packageName != packageName) {
+                    target.delete()
+                    throw Exception("فایل دانلودشده مربوط به این برنامه نیست")
+                }
+                val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+                    archive.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION") archive.versionCode.toLong()
+                }
+                if (archiveCode <= currentVersionCode() &&
+                    compareVersions(archive.versionName ?: "", currentVersionName()) <= 0
+                ) {
+                    target.delete()
+                    throw Exception("نسخه دانلودشده جدیدتر از نسخه فعلی نیست")
+                }
                 runOnUiThread {
                     dialog.dismiss()
                     setUpdateBusy(false, "دانلود تمام شد؛ نصب را تأیید کن")
@@ -1021,6 +1114,7 @@ class MainActivity : Activity() {
         try {
             startActivity(intent)
         } catch (e: Exception) {
+            setUpdateBusy(false, "نصب‌کننده باز نشد؛ دوباره تلاش کن")
             Toast.makeText(this, "نصب‌کننده باز نشد؛ دوباره تلاش کن", Toast.LENGTH_LONG).show()
         }
     }
