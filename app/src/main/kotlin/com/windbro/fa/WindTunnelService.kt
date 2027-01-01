@@ -209,7 +209,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
                         "$host/${address.networkPrefixLength}"
                     },
                 )
-                flags = (if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0).toShort()
+                flags = if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0
                 type = Libbox.InterfaceTypeOther
                 dnsServer = stringIterator(emptyList())
                 gateway = stringIterator(emptyList())
@@ -248,7 +248,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
     override fun registerMyInterface(name: String?) {}
     override fun usePlatformShell(): Boolean = false
-    override fun checkPlatformShell(): Boolean = unsupported()
+    override fun checkPlatformShell() { unsupported() }
     override fun openShellSession(
         user: PlatformUser?,
         command: String?,
