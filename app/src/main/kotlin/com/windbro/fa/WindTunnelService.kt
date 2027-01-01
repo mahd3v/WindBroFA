@@ -46,6 +46,11 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         const val EXTRA_USERNAME = "username"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_LABEL = "label"
+        private const val TAG = "WindBroFA"
+        private const val CHANNEL_ID = "windbro_tunnel"
+        private const val NOTIFICATION_ID = 1
+        private const val IFF_UP = 1
+        private const val IFF_RUNNING = 64
 
         @Volatile var state: TunnelState = TunnelState.DISCONNECTED
             private set
@@ -204,7 +209,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
                         "$host/${address.networkPrefixLength}"
                     },
                 )
-                flags = if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0
+                flags = (if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0).toShort()
                 type = Libbox.InterfaceTypeOther
                 dnsServer = stringIterator(emptyList())
                 gateway = stringIterator(emptyList())
@@ -272,11 +277,4 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         Log.d(TAG, message ?: "")
     }
 
-    private companion object {
-        const val TAG = "WindBroFA"
-        const val CHANNEL_ID = "windbro_tunnel"
-        const val NOTIFICATION_ID = 1
-        const val IFF_UP = 1
-        const val IFF_RUNNING = 64
-    }
 }
