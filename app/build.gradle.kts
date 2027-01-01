@@ -11,7 +11,7 @@ android {
         applicationId = "com.windbro.fa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 103
+        versionCode = 104
         versionName = "1.0.2"
     }
 
