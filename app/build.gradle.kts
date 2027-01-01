@@ -31,6 +31,7 @@ android {
             // same signature and installs over the previous version.
             // Never regenerate it, or updates will stop installing over.
             storeFile = file("../keystore/windbro.jks")
+            storeType = "JKS"
             storePassword = "windbrofa-sign"
             keyAlias = "windbro"
             keyPassword = "windbrofa-sign"
