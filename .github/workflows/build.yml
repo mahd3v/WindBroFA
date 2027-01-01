@@ -24,7 +24,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: app/libs/libbox.aar
-          key: libbox-v1.14.4-ndk28-arm64
+          key: libbox-v1.14.4-ndk28-arm64-v2
 
       - uses: actions/setup-go@v5
         if: steps.libbox-cache.outputs.cache-hit != 'true'
@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: app/libs/libbox.aar
-          key: libbox-v1.14.4-ndk28-arm64
+          key: libbox-v1.14.4-ndk28-arm64-v2
 
       - name: Fetch Vazirmatn font
         run: |
@@ -63,6 +63,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
+      - name: Verify libbox classes
+        run: |
+          ls -la app/libs/
+          unzip -p app/libs/libbox.aar classes.jar > /tmp/classes.jar
+          jar tf /tmp/classes.jar | grep -E "libbox/(Libbox|CommandServer|BridgeSession)\.class"
 
       - name: Build release APK
         run: gradle :app:assembleRelease --stacktrace
