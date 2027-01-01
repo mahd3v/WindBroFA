@@ -31,7 +31,7 @@ data class ServerLocation(
     val hostnames: List<String>,
 )
 
-class WindscribeException(message: String) : Exception(message)
+class WindscribeException(message: String, val code: String? = null) : Exception(message)
 
 class WindscribeClient {
 
@@ -40,7 +40,7 @@ class WindscribeClient {
 
     fun beginLogin(username: String, password: String): AuthStep {
         val payload = JSONObject().put("username", username).put("password", password)
-        val reply = request("POST", signedPath("AuthToken/login", authenticated = false), payload) as JSONObject
+        val reply = request("POST", signedPath("AuthToken/login", authenticated = false), payload, singleAttempt = true) as JSONObject
         val captchaJson = reply.optJSONObject("captcha")
         return AuthStep(
             secureToken = if (reply.isNull("token")) null else reply.opt("token")?.toString(),
@@ -79,7 +79,7 @@ class WindscribeClient {
             )
         }
         if (!twoFactorCode.isNullOrBlank()) payload.put("2fa_code", twoFactorCode)
-        val reply = request("POST", signedPath("Session", authenticated = false), payload) as JSONObject
+        val reply = request("POST", signedPath("Session", authenticated = false), payload, singleAttempt = true) as JSONObject
         return parseSession(reply, fallbackHash = "")
     }
 
@@ -187,7 +187,19 @@ class WindscribeClient {
                     else -> throw IOException("HTTP $status")
                 }
                 if (parsed is JSONObject && parsed.has("errorCode")) {
-                    throw WindscribeException(parsed.optString("errorMessage", "خطای نامشخص از سرور"))
+                    val code = parsed.opt("errorCode")?.toString()
+                    val raw = parsed.optString("errorMessage", "")
+                    val message = when {
+                        code == "707" || raw.contains("Rate limited", ignoreCase = true) ->
+                            "Windscribe موقتاً ورود را محدود کرده است. حدود ۱۵ دقیقه صبر کن و بعد فقط یک بار دوباره تلاش کن؛ تلاش‌های پی‌درپی محدودیت را طولانی‌تر می‌کند."
+                        raw.contains("captcha", ignoreCase = true) ->
+                            "کپچا لازم است؛ یک بار دیگر روی ورود بزن تا پازل نمایش داده شود."
+                        raw.contains("username", ignoreCase = true) || raw.contains("password", ignoreCase = true) ->
+                            "نام کاربری یا رمز عبور درست نیست. هر دو را بررسی کن و فقط یک بار دوباره تلاش کن."
+                        raw.isNotBlank() -> raw
+                        else -> "خطای نامشخص از سرور"
+                    }
+                    throw WindscribeException(message, code)
                 }
                 if (status >= 400) throw WindscribeException("خطای سرور (HTTP $status)")
                 workingDomain = domain

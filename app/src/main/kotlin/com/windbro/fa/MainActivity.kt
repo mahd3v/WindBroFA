@@ -191,7 +191,11 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun <T> runInBackground(work: () -> T, onDone: (T) -> Unit) {
+    private fun <T> runInBackground(
+        work: () -> T,
+        onDone: (T) -> Unit,
+        onError: ((Exception) -> Unit)? = null,
+    ) {
         ioExecutor.execute {
             try {
                 val result = work()
@@ -199,6 +203,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     Toast.makeText(this, e.message ?: "خطایی رخ داد", Toast.LENGTH_LONG).show()
+                    onError?.invoke(e)
                 }
             }
         }
@@ -228,8 +233,7 @@ class MainActivity : Activity() {
         root.addView(passwordField, columnParams())
         root.addView(twoFactorField, columnParams())
 
-        root.addView(
-            actionButton("ورود") {
+        val loginButton = actionButton("ورود") {
                 val username = usernameField.text.toString().trim()
                 val password = passwordField.text.toString()
                 val twoFactor = twoFactorField.text.toString().trim().ifEmpty { null }
@@ -237,7 +241,30 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "نام کاربری و رمز عبور را وارد کن", Toast.LENGTH_SHORT).show()
                     return@actionButton
                 }
-                runInBackground({ client.beginLogin(username, password) }) { step ->
+                val prefs = getSharedPreferences("windbro", MODE_PRIVATE)
+                val waitUntil = prefs.getLong("login_wait_until", 0L)
+                val now = System.currentTimeMillis()
+                if (now < waitUntil) {
+                    val minutes = ((waitUntil - now) / 60000L) + 1
+                    Toast.makeText(
+                        this,
+                        "محدودیت ورود Windscribe فعال است؛ حدود $minutes دقیقه دیگر دوباره تلاش کن.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@actionButton
+                }
+                loginButton.isEnabled = false
+                loginButton.text = "در حال ورود…"
+                fun resetLogin(error: Exception) {
+                    if ((error as? WindscribeException)?.code == "707") {
+                        prefs.edit()
+                            .putLong("login_wait_until", System.currentTimeMillis() + 15 * 60_000L)
+                            .apply()
+                    }
+                    loginButton.isEnabled = true
+                    loginButton.text = "ورود"
+                }
+                runInBackground({ client.beginLogin(username, password) }, { step ->
                     fun complete(captchaView: SliderCaptchaView?) {
                         runInBackground({
                             client.finishLogin(
@@ -249,10 +276,10 @@ class MainActivity : Activity() {
                                 captchaTrailY = captchaView?.trailY?.toList(),
                                 twoFactorCode = twoFactor,
                             )
-                        }) { session ->
+                        }, { session ->
                             vault.sessionHash = session.authHash
                             showServers()
-                        }
+                        }, ::resetLogin)
                     }
                     val captcha = step.captcha
                     if (captcha == null) {
@@ -263,16 +290,18 @@ class MainActivity : Activity() {
                             .setTitle("قطعه را سر جایش بکش")
                             .setView(captchaView)
                             .setPositiveButton("تأیید") { _, _ -> complete(captchaView) }
-                            .setNegativeButton("لغو", null)
+                            .setNegativeButton("لغو") { _, _ ->
+                                loginButton.isEnabled = true
+                                loginButton.text = "ورود"
+                            }
                             .show()
                     }
-                }
-            },
-            columnParams(26),
-        )
+                }, ::resetLogin)
+            }
+        root.addView(loginButton, columnParams(26))
 
         root.addView(
-            textView("نسخه 1.0.0 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
+            textView("نسخه 1.0.1 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
             columnParams(28),
         )
     }
@@ -293,7 +322,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(
-            textView("نسخه 1.0.0", 13f, Palette.textMuted).apply {
+            textView("نسخه 1.0.1", 13f, Palette.textMuted).apply {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             },
         )
