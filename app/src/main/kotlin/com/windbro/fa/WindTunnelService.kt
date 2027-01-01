@@ -9,27 +9,25 @@ import android.net.Network
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import io.nekohasekai.libbox.AutoRedirectHandlerRef
-import io.nekohasekai.libbox.AutoRedirectSession
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
-import io.nekohasekai.libbox.InterfaceTypeOther
-import io.nekohasekai.libbox.InterfaceUpdateListenerRef
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
-import io.nekohasekai.libbox.NeighborUpdateListenerRef
+import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.ShellSession
+import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
-import io.nekohasekai.libbox.newCommandServer
-import io.nekohasekai.libbox.setup
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.util.concurrent.Executors
 
@@ -88,7 +86,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
                 publish(TunnelState.CONNECTING)
                 ensureEngine()
                 val config = buildTunnelConfig(hosts.toList(), credentials)
-                commandServer!!.startOrReloadService(config.toString(), OverrideOptions(false, emptyList(), emptyList()))
+                commandServer!!.startOrReloadService(config.toString(), OverrideOptions())
                 publish(TunnelState.CONNECTED)
             } catch (e: Exception) {
                 Log.e(TAG, "connect failed", e)
@@ -110,32 +108,19 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
 
     private fun ensureEngine() {
         if (commandServer != null) return
-        setup(
-            SetupOptions(
-                basePath = filesDir.path,
-                workingPath = filesDir.path,
-                tempPath = cacheDir.path,
-                fixAndroidStack = false,
-                commandServerListenPort = 0,
-                commandServerSecret = "",
-                logMaxLines = 3000,
-                debug = false,
-                crashReportSource = "WindBroFA",
-                appVersion = "100",
-                appMarketingVersion = "1.0.0",
-                oomKillerEnabled = false,
-                oomKillerDisabled = false,
-                oomMemoryLimit = 0L,
-                powerReportEnabled = false,
-                platformMetadata = "",
-            ),
+        Libbox.setup(
+            SetupOptions().apply {
+                basePath = filesDir.path
+                workingPath = filesDir.path
+                tempPath = cacheDir.path
+            },
         )
-        commandServer = checkNotNull(newCommandServer(this, this)).also { it.start() }
+        commandServer = Libbox.newCommandServer(this, this).also { it.start() }
     }
 
     private fun shutdown() {
         runCatching { commandServer?.closeService() }
-        runCatching { commandServer?.goClose() }
+        runCatching { commandServer?.close() }
         commandServer = null
         runCatching { tunDescriptor?.close() }
         tunDescriptor = null
@@ -163,11 +148,15 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun openTun(options: TunOptions): Int {
         val builder = Builder()
             .setSession("ویندبرو")
-            .setMtu(options.mtu)
-        for (address in options.inet4Address + options.inet6Address) {
-            builder.addAddress(address.address, address.prefix)
+            .setMtu(options.getMTU())
+        for (addresses in listOf(options.getInet4Address(), options.getInet6Address())) {
+            while (addresses.hasNext()) {
+                val address = addresses.next()
+                builder.addAddress(address.address(), address.prefix())
+            }
         }
-        for (dnsServer in options.dnsServerAddress) builder.addDnsServer(dnsServer)
+        val dnsServers = options.getDNSServerAddress()
+        while (dnsServers.hasNext()) builder.addDnsServer(dnsServers.next())
         builder.addRoute("0.0.0.0", 0)
         builder.addRoute("::", 0)
         builder.addDisallowedApplication(packageName)
@@ -182,82 +171,93 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         check(protect(fd)) { "protect() failed" }
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
                 val name = properties.interfaceName ?: return
                 val index = JavaNetworkInterface.getByName(name)?.index ?: return
-                listener?.updateDefaultInterface(name, index, false, false)
+                listener.updateDefaultInterface(name, index, false, false)
             }
 
             override fun onLost(network: Network) {
-                listener?.updateDefaultInterface("", -1, false, false)
+                listener.updateDefaultInterface("", -1, false, false)
             }
         }
         connectivityManager.registerDefaultNetworkCallback(callback)
         networkCallback = callback
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         networkCallback?.let { runCatching { connectivityManager.unregisterNetworkCallback(it) } }
         networkCallback = null
     }
 
-    override fun getInterfaces(): List<io.nekohasekai.libbox.NetworkInterface> =
-        JavaNetworkInterface.getNetworkInterfaces().toList().map { javaInterface ->
-            io.nekohasekai.libbox.NetworkInterface(
-                index = javaInterface.index,
-                mtu = runCatching { javaInterface.mtu }.getOrDefault(1500),
-                name = javaInterface.name,
-                addresses = javaInterface.interfaceAddresses.map { address ->
-                    val host = address.address.hostAddress.orEmpty().substringBefore('%')
-                    "$host/${address.networkPrefixLength}"
-                },
-                flags = if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0,
-                type = InterfaceTypeOther,
-                dnsServer = emptyList(),
-                dnsSearchDomain = emptyList(),
-                gateway = emptyList(),
-                metered = false,
-            )
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val interfaces = JavaNetworkInterface.getNetworkInterfaces().toList().map { javaInterface ->
+            io.nekohasekai.libbox.NetworkInterface().apply {
+                index = javaInterface.index
+                name = javaInterface.name
+                mtu = runCatching { javaInterface.mtu }.getOrDefault(1500)
+                addresses = stringIterator(
+                    javaInterface.interfaceAddresses.map { address ->
+                        val host = address.address.hostAddress.orEmpty().substringBefore('%')
+                        "$host/${address.networkPrefixLength}"
+                    },
+                )
+                flags = if (javaInterface.isUp) IFF_UP or IFF_RUNNING else 0
+                type = Libbox.InterfaceTypeOther
+                dnsServer = stringIterator(emptyList())
+                gateway = stringIterator(emptyList())
+            }
+        }.iterator()
+        return object : NetworkInterfaceIterator {
+            override fun hasNext(): Boolean = interfaces.hasNext()
+            override fun next(): io.nekohasekai.libbox.NetworkInterface = interfaces.next()
         }
+    }
+
+    private fun stringIterator(values: List<String>): StringIterator = object : StringIterator {
+        private var position = 0
+        override fun len(): Int = values.size
+        override fun hasNext(): Boolean = position < values.size
+        override fun next(): String = values[position++]
+    }
 
     // Platform features this app does not use.
     private fun unsupported(): Nothing = throw UnsupportedOperationException()
     override fun localDNSTransport(): LocalDNSTransport? = null
     override fun findConnectionOwner(
-        ipProtocol: Int,
-        sourceAddress: String,
+        protocol: Int,
+        sourceAddress: String?,
         sourcePort: Int,
-        destinationAddress: String,
+        destinationAddress: String?,
         destinationPort: Int,
     ): ConnectionOwner = unsupported()
     override fun underNetworkExtension(): Boolean = false
-    override fun underAppStore(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
-    override fun readWIFIState(): WIFIState = WIFIState("", "")
+    override fun readWIFIState(): WIFIState? = null
     override fun clearDNSCache() {}
-    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) {}
-    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {}
-    override fun registerMyInterface(name: String) {}
+    override fun sendNotification(notification: io.nekohasekai.libbox.Notification?) {}
+    override fun cancelNotification(identifier: String?, typeID: Int) {}
+    override fun startNeighborMonitor(listener: NeighborUpdateListener?) {}
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
+    override fun registerMyInterface(name: String?) {}
     override fun usePlatformShell(): Boolean = false
-    override fun checkPlatformShell() { unsupported() }
+    override fun checkPlatformShell(): Boolean = unsupported()
     override fun openShellSession(
-        user: PlatformUser,
-        command: String,
-        environ: List<String>,
-        term: String,
+        user: PlatformUser?,
+        command: String?,
+        environment: StringIterator?,
+        term: String?,
         rows: Int,
-        cols: Int,
+        columns: Int,
     ): ShellSession = unsupported()
-    override fun lookupUser(username: String): PlatformUser = unsupported()
+    override fun lookupUser(username: String?): PlatformUser = unsupported()
     override fun lookupSFTPServer(): String = unsupported()
     override fun readSystemSSHHostKey(): String = unsupported()
-    override fun deviceHostname(): String = ""
+    override fun tailscaleHostname(): String = ""
     override fun usePlatformBridge(): Boolean = false
-    override fun createBridge(options: BridgeOptions): BridgeSession = unsupported()
-    override fun usePlatformAutoRedirect(): Boolean = false
-    override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession = unsupported()
+    override fun createBridge(options: BridgeOptions?): BridgeSession = unsupported()
     override fun connectSSHAgent(): Int = unsupported()
 
     // Command server callbacks.
@@ -265,11 +265,11 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         worker.execute { shutdown() }
     }
     override fun serviceReload() {}
-    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus(false, false)
+    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
     override fun setSystemProxyEnabled(enabled: Boolean) {}
     override fun triggerNativeCrash() {}
-    override fun writeDebugMessage(message: String) {
-        Log.d(TAG, message)
+    override fun writeDebugMessage(message: String?) {
+        Log.d(TAG, message ?: "")
     }
 
     private companion object {
