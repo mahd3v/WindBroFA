@@ -82,6 +82,7 @@ class MainActivity : Activity() {
 
     private var statusTitle: TextView? = null
     private var statusSubtitle: TextView? = null
+    private var statusDetail: TextView? = null
     private var powerButton: Button? = null
     private var selected: ServerLocation? = null
     private var servers: List<ServerLocation> = emptyList()
@@ -215,6 +216,7 @@ class MainActivity : Activity() {
         root.removeAllViews()
         statusTitle = null
         statusSubtitle = null
+        statusDetail = null
         powerButton = null
 
         root.addView(textView("ویندبرو", 36f, bold = true), columnParams(56))
@@ -302,7 +304,7 @@ class MainActivity : Activity() {
         root.addView(loginButton, columnParams(26))
 
         root.addView(
-            textView("نسخه 1.0.2 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
+            textView("نسخه 1.0.3 · کلاینت غیررسمی Windscribe", 13f, Palette.textMuted),
             columnParams(28),
         )
     }
@@ -323,7 +325,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(
-            textView("نسخه 1.0.2", 13f, Palette.textMuted).apply {
+            textView("نسخه 1.0.3", 13f, Palette.textMuted).apply {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
             },
         )
@@ -344,6 +346,12 @@ class MainActivity : Activity() {
         statusTitle = textView("", 23f, bold = true).also { statusCard.addView(it) }
         statusSubtitle = textView("", 14f, Palette.textMuted).also {
             statusCard.addView(it, columnParams(5))
+        }
+        statusDetail = textView("", 13f, Palette.textMuted).also {
+            it.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            it.textDirection = View.TEXT_DIRECTION_LTR
+            it.gravity = Gravity.START
+            statusCard.addView(it, columnParams(4))
         }
         powerButton = actionButton("") {
             when (WindTunnelService.state) {
@@ -425,6 +433,11 @@ class MainActivity : Activity() {
             WindTunnelService.activeLabel != null -> WindTunnelService.activeLabel
             else -> "یک سرور انتخاب کن یا دکمه اتصال را بزن"
         }
+        statusDetail?.text = if (state == TunnelState.CONNECTED || state == TunnelState.CONNECTING) {
+            val host = WindTunnelService.activeHost ?: selected?.hostnames?.firstOrNull() ?: ""
+            "پروتکل: ${WindTunnelService.PROTOCOL}   پورت: ${WindTunnelService.PORT}" +
+                if (host.isNotEmpty()) "\nمیزبان: $host" else ""
+        } else ""
         val busy = state == TunnelState.CONNECTED || state == TunnelState.CONNECTING
         powerButton?.text = if (busy) "قطع اتصال" else "اتصال"
         powerButton?.background = rounded(if (busy) Palette.danger else Palette.accent)

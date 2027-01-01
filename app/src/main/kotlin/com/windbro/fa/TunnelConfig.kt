@@ -62,9 +62,9 @@ fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): 
                 "tag" to PROXY_TAG,
                 "outbounds" to JSONArray(outboundTags),
                 "url" to "https://www.gstatic.com/generate_204",
-                "interval" to "1m",
-                "tolerance" to 150,
-                "interrupt_exist_connections" to true,
+                "interval" to "3m",
+                "tolerance" to 300,
+                "interrupt_exist_connections" to false,
             ),
         )
     }
@@ -118,7 +118,7 @@ fun buildTunnelConfig(hostnames: List<String>, credentials: TunnelCredentials): 
                 "type" to "tun",
                 "tag" to "tun-in",
                 "address" to jsonArray("172.19.0.1/30", "fdfe:dcba:9876::1/126"),
-                "mtu" to 9000,
+                "mtu" to 1400,
                 "auto_route" to true,
                 "strict_route" to true,
                 "stack" to "gvisor",

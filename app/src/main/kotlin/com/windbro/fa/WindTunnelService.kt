@@ -58,6 +58,10 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
             private set
         @Volatile var activeLabel: String? = null
             private set
+        @Volatile var activeHost: String? = null
+            private set
+        const val PROTOCOL = "HTTPS/TLS"
+        const val PORT = 443
         var listener: ((TunnelState) -> Unit)? = null
 
         private fun publish(newState: TunnelState, failure: String? = null) {
@@ -85,6 +89,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
             password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty(),
         )
         activeLabel = intent.getStringExtra(EXTRA_LABEL)
+        activeHost = hosts.firstOrNull()
         showForegroundNotification()
         worker.execute {
             try {
@@ -130,6 +135,7 @@ class WindTunnelService : VpnService(), PlatformInterface, CommandServerHandler 
         runCatching { tunDescriptor?.close() }
         tunDescriptor = null
         activeLabel = null
+        activeHost = null
         if (state != TunnelState.FAILED) publish(TunnelState.DISCONNECTED)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
