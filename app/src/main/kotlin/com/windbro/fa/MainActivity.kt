@@ -233,7 +233,8 @@ class MainActivity : Activity() {
         root.addView(passwordField, columnParams())
         root.addView(twoFactorField, columnParams())
 
-        val loginButton = actionButton("ورود") {
+        lateinit var loginButton: android.widget.Button
+        loginButton = actionButton("ورود") {
                 val username = usernameField.text.toString().trim()
                 val password = passwordField.text.toString()
                 val twoFactor = twoFactorField.text.toString().trim().ifEmpty { null }
