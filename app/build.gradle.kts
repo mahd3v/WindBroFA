@@ -6,12 +6,11 @@ plugins {
 // The fixed signing keystore is committed as base64 text
 // (keystore/windbro.jks.b64) and materialised here before signing,
 // so every CI build has the identical signature.
-val keystoreFile = file("../keystore/windbro.jks")
-if (!keystoreFile.exists()) {
-    val encoded = file("../keystore/windbro.jks.b64").readText()
-    keystoreFile.parentFile.mkdirs()
-    keystoreFile.writeBytes(java.util.Base64.getMimeDecoder().decode(encoded))
-}
+val keystoreFile = rootProject.file("keystore/windbro.jks")
+val encodedKeystore = rootProject.file("keystore/windbro.jks.b64").readText()
+keystoreFile.parentFile.mkdirs()
+keystoreFile.writeBytes(java.util.Base64.getMimeDecoder().decode(encodedKeystore))
+check(keystoreFile.length() > 0) { "Decoded keystore is empty" }
 
 android {
     namespace = "com.windbro.fa"
@@ -30,7 +29,7 @@ android {
             // Fixed keystore committed in the repo so every build has the
             // same signature and installs over the previous version.
             // Never regenerate it, or updates will stop installing over.
-            storeFile = file("../keystore/windbro.jks")
+            storeFile = keystoreFile
             storeType = "JKS"
             storePassword = "windbrofa-sign"
             keyAlias = "windbro"
