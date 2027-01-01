@@ -160,8 +160,10 @@ class WindscribeClient {
         body: JSONObject? = null,
         bearer: String? = null,
         assetsHost: Boolean = false,
+        singleAttempt: Boolean = false,
     ): Any {
-        val candidates = listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
+        val candidates = if (singleAttempt) listOf(workingDomain ?: "windscribe.com")
+            else listOfNotNull(workingDomain, "windscribe.com", "totallyacdn.com").distinct()
         var lastFailure: Exception? = null
         for (domain in candidates) {
             val host = (if (assetsHost) "assets." else "api.") + domain
