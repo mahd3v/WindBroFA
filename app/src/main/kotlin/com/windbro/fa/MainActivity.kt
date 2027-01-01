@@ -23,13 +23,19 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
@@ -165,6 +171,9 @@ class MainActivity : Activity() {
     private var serversLoaded = false
     private var currentTab = 0
     private val serverAdapter = ServerAdapter()
+    private var updateStatus: TextView? = null
+    private var updateButton: Button? = null
+    @Volatile private var updateCancelled = false
 
     // ---------- small view helpers ----------
 
@@ -238,13 +247,9 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
         }
 
-    private fun logoMark(sizeDp: Int = 46): TextView = TextView(this).apply {
-        text = "⇄"
-        textSize = sizeDp * 0.52f
-        typeface = boldFont
-        setTextColor(Palette.yellow)
-        gravity = Gravity.CENTER
-        background = rounded(Palette.green, 14)
+    private fun logoMark(sizeDp: Int = 46): ImageView = ImageView(this).apply {
+        setImageResource(R.drawable.ic_logo)
+        scaleType = ImageView.ScaleType.FIT_CENTER
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
     }
 
@@ -760,6 +765,22 @@ class MainActivity : Activity() {
         )
         body.addView(appCard, columnParams(14))
 
+        val updateCard = settingsCard("بروزرسانی")
+        updateStatus = textView("نسخه فعلی: 1.0.2", 13f, Palette.muted)
+        updateButton = actionButton("بروزرسانی") { checkForUpdate() }.apply {
+            textSize = 15f
+            background = rounded(Palette.yellow, 28)
+            setPadding(dp(22), dp(11), dp(22), dp(11))
+        }
+        val updateRow = row().apply { setPadding(0, dp(12), 0, dp(4)) }
+        val updateTexts = column()
+        updateTexts.addView(textView("بررسی نسخه جدید", 16f, bold = true))
+        updateTexts.addView(updateStatus)
+        updateRow.addView(updateTexts, weightParams())
+        updateRow.addView(updateButton)
+        updateCard.addView(updateRow)
+        body.addView(updateCard, columnParams(14))
+
         body.addView(
             actionButton("خروج از حساب", Palette.white) { signOut() }.apply {
                 setTextColor(Palette.danger)
@@ -774,6 +795,200 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
         scaffold(2, content)
+    }
+
+    // ---------- in-app update ----------
+
+    private data class UpdateInfo(val downloadUrl: String, val sizeBytes: Long, val digest: String?)
+
+    private fun setUpdateBusy(busy: Boolean, status: String) {
+        updateButton?.isEnabled = !busy
+        updateButton?.alpha = if (busy) 0.55f else 1f
+        updateStatus?.text = status
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun fetchUpdateInfo(): UpdateInfo {
+        val connection = URL(
+            "https://api.github.com/repos/mahd3v/WindBroFA/releases/tags/v1.0.2",
+        ).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 15_000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        connection.setRequestProperty("User-Agent", "WindBroFA")
+        try {
+            if (connection.responseCode != 200) {
+                throw Exception("بررسی بروزرسانی ناموفق بود (${connection.responseCode})")
+            }
+            val body = connection.inputStream.bufferedReader().readText()
+            val assets = org.json.JSONObject(body).optJSONArray("assets")
+                ?: throw Exception("فایل بروزرسانی پیدا نشد")
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                if (asset.optString("name") == "WindBroFA-v1.0.2.apk") {
+                    return UpdateInfo(
+                        downloadUrl = asset.getString("browser_download_url"),
+                        sizeBytes = asset.optLong("size"),
+                        digest = asset.optString("digest")
+                            .removePrefix("sha256:").ifEmpty { null },
+                    )
+                }
+            }
+            throw Exception("فایل بروزرسانی پیدا نشد")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun checkForUpdate() {
+        setUpdateBusy(true, "در حال بررسی…")
+        runInBackground({
+            val info = fetchUpdateInfo()
+            val ownHash = sha256Hex(File(applicationInfo.sourceDir))
+            info to (info.digest != null && info.digest.equals(ownHash, ignoreCase = true))
+        }, onDone = { (info, isCurrent) ->
+            if (isCurrent) {
+                setUpdateBusy(false, "آخرین نسخه را دارید")
+            } else {
+                setUpdateBusy(false, "نسخه جدید آماده است")
+                val sizeMb = if (info.sizeBytes > 0) {
+                    " (حجم: ${info.sizeBytes / (1024 * 1024)} مگابایت)"
+                } else {
+                    ""
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("بروزرسانی")
+                    .setMessage("نسخه جدید ویندبرو آماده است$sizeMb. دانلود و نصب شود؟")
+                    .setPositiveButton("دانلود و نصب") { _, _ -> downloadUpdate(info) }
+                    .setNegativeButton("بعداً", null)
+                    .show()
+            }
+        }, onError = {
+            setUpdateBusy(false, "بررسی بروزرسانی ناموفق بود؛ اینترنت را بررسی کن")
+        })
+    }
+
+    private fun downloadUpdate(info: UpdateInfo) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("مجوز نصب")
+                .setMessage("برای نصب بروزرسانی، اجازه نصب از این برنامه را فعال کن.")
+                .setPositiveButton("رفتن به تنظیمات") { _, _ ->
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:$packageName"),
+                        ),
+                    )
+                }
+                .setNegativeButton("لغو", null)
+                .show()
+            return
+        }
+        updateCancelled = false
+        setUpdateBusy(true, "در حال دانلود بروزرسانی…")
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            setPadding(dp(24), dp(18), dp(24), dp(6))
+        }
+        val progressText = textView("۰٪", 15f, Palette.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
+        }
+        val dialogContent = column()
+        dialogContent.addView(progressBar)
+        dialogContent.addView(progressText)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("دانلود بروزرسانی")
+            .setView(dialogContent)
+            .setCancelable(false)
+            .setNegativeButton("لغو") { _, _ -> updateCancelled = true }
+            .show()
+
+        ioExecutor.execute {
+            try {
+                val target = File(cacheDir, UpdateFileProvider.UPDATE_FILE_NAME)
+                val connection = URL(info.downloadUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = 20_000
+                connection.readTimeout = 30_000
+                connection.setRequestProperty("User-Agent", "WindBroFA")
+                try {
+                    if (connection.responseCode != 200) {
+                        throw Exception("دانلود ناموفق بود (${connection.responseCode})")
+                    }
+                    val total = if (info.sizeBytes > 0) info.sizeBytes else connection.contentLengthLong
+                    var downloaded = 0L
+                    connection.inputStream.use { input ->
+                        target.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (updateCancelled) throw Exception("دانلود لغو شد")
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (total > 0) {
+                                    val percent = (downloaded * 100 / total).toInt()
+                                    runOnUiThread {
+                                        progressBar.progress = percent
+                                        progressText.text = "$percent٪"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+                if (info.digest != null &&
+                    !sha256Hex(target).equals(info.digest, ignoreCase = true)
+                ) {
+                    target.delete()
+                    throw Exception("فایل دانلودشده سالم نیست؛ دوباره تلاش کن")
+                }
+                runOnUiThread {
+                    dialog.dismiss()
+                    setUpdateBusy(false, "دانلود تمام شد؛ نصب را تأیید کن")
+                    installUpdate()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    setUpdateBusy(false, e.message ?: "دانلود بروزرسانی ناموفق بود")
+                    Toast.makeText(
+                        this,
+                        e.message ?: "دانلود بروزرسانی ناموفق بود",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun installUpdate() {
+        val uri = UpdateFileProvider.uri()
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "نصب‌کننده باز نشد؛ دوباره تلاش کن", Toast.LENGTH_LONG).show()
+        }
     }
 
     // ---------- data / actions ----------

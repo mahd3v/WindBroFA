@@ -4,3 +4,6 @@ build/
 app/build/
 app/libs/*.aar
 local.properties
+
+# binary keystore is recreated by Gradle from windbro.jks.b64
+keystore/*.jks

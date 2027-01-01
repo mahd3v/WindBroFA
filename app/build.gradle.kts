@@ -3,6 +3,16 @@ plugins {
     kotlin("android") version "2.1.0"
 }
 
+// The fixed signing keystore is committed as base64 text
+// (keystore/windbro.jks.b64) and materialised here before signing,
+// so every CI build has the identical signature.
+val keystoreFile = file("../keystore/windbro.jks")
+if (!keystoreFile.exists()) {
+    val encoded = file("../keystore/windbro.jks.b64").readText()
+    keystoreFile.parentFile.mkdirs()
+    keystoreFile.writeBytes(java.util.Base64.getMimeDecoder().decode(encoded))
+}
+
 android {
     namespace = "com.windbro.fa"
     compileSdk = 35
@@ -11,16 +21,26 @@ android {
         applicationId = "com.windbro.fa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
+        versionCode = 105
         versionName = "1.0.2"
+    }
+
+    signingConfigs {
+        create("release") {
+            // Fixed keystore committed in the repo so every build has the
+            // same signature and installs over the previous version.
+            // Never regenerate it, or updates will stop installing over.
+            storeFile = file("../keystore/windbro.jks")
+            storePassword = "windbrofa-sign"
+            keyAlias = "windbro"
+            keyPassword = "windbrofa-sign"
+        }
     }
 
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            // Signed with the debug key so the APK installs directly;
-            // a private release keystore can be swapped in later.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
