@@ -388,13 +388,13 @@ class MainActivity : Activity() {
         runInBackground({
             val session = client.fetchSession(hash)
             client.fetchServers(session).filter { session.isPremium || !it.premiumOnly }
-        }) { loaded ->
+        }, onDone = { loaded ->
             servers = loaded
             refreshList()
             if (loaded.isEmpty()) {
                 Toast.makeText(this, "سروری پیدا نشد", Toast.LENGTH_LONG).show()
             }
-        }
+        })
     }
 
     private fun signOut() {
@@ -405,7 +405,7 @@ class MainActivity : Activity() {
         servers = emptyList()
         pingResults.clear()
         showLogin()
-        if (hash != null) runInBackground({ client.endSession(hash) }) {}
+        if (hash != null) runInBackground({ client.endSession(hash) }, onDone = {})
     }
 
     private fun renderStatus() {
@@ -490,14 +490,14 @@ class MainActivity : Activity() {
     private fun connect() {
         val server = selected ?: return
         val hash = vault.sessionHash ?: return
-        runInBackground({ client.fetchTunnelCredentials(hash) }) { credentials ->
+        runInBackground({ client.fetchTunnelCredentials(hash) }, onDone = { credentials ->
             val intent = Intent(this, WindTunnelService::class.java)
                 .putExtra(WindTunnelService.EXTRA_HOSTS, server.hostnames.toTypedArray())
                 .putExtra(WindTunnelService.EXTRA_USERNAME, credentials.username)
                 .putExtra(WindTunnelService.EXTRA_PASSWORD, credentials.password)
                 .putExtra(WindTunnelService.EXTRA_LABEL, server.title)
             startForegroundService(intent)
-        }
+        })
     }
 
     private fun disconnect() {
